@@ -4,13 +4,26 @@ name: build-and-push-ghcr
 on:
   push:
     tags: ["v*"]
+  # Fork: build any branch, tag or commit by hand. Upstream's tags come with the fork and can't be re-pushed
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch, tag or commit to build"
+        required: true
+        default: main
+        type: string
+      platforms:
+        description: "Target platforms"
+        required: true
+        default: linux/amd64,linux/arm64
+        type: string
 
 permissions:
   contents: read
   packages: write
 
 concurrency:
-  group: ghcr-${{ github.ref }}
+  group: ghcr-${{ inputs.ref || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -19,6 +32,17 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # Empty on tag pushes, which falls back to the pushed tag
+          ref: ${{ inputs.ref }}
+
+      # metadata-action takes the sha from the workflow's own ref, which for a manual run is the
+      # branch it was started from, not the ref that was checked out
+      - name: Resolve built commit
+        id: rev
+        run: |
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "short=$(git rev-parse --short=7 HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
@@ -40,9 +64,12 @@ jobs:
           images: ghcr.io/${{ github.repository_owner }}/job-ops
           tags: |
             type=ref,event=tag
-            type=sha
+            type=raw,value=${{ inputs.ref || 'none' }},enable=${{ github.event_name == 'workflow_dispatch' && startsWith(inputs.ref, 'v') }}
+            type=raw,value=sha-${{ steps.rev.outputs.short }}
             # Optional: also publish :latest for version tags
             type=raw,value=latest
+          labels: |
+            org.opencontainers.image.revision=${{ steps.rev.outputs.sha }}
 
       - name: Build and push
         uses: docker/build-push-action@v6
@@ -50,7 +77,7 @@ jobs:
           context: .
           file: ./Dockerfile
           push: true
-          platforms: linux/amd64,linux/arm64
+          platforms: ${{ inputs.platforms || 'linux/amd64,linux/arm64' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
